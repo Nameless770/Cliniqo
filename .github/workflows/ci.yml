@@ -13,8 +13,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Read-only by default. This workflow builds and tests; it has no business writing to the
-# repository, and a token that cannot write cannot be turned into one that does.
+# Read-only by default. Building and testing have no business writing to the repository, and
+# a token that cannot write cannot be turned into one that does. Only `deploy` asks for more.
 permissions:
   contents: read
 
@@ -185,10 +185,10 @@ jobs:
           fi
 
   # --------------------------------------------------------------------------
-  # One image per commit. A pull request stops after the scan; a push to main ships it.
+  # One image per commit. A pull request stops after the scan; a push to main publishes it.
   # --------------------------------------------------------------------------
   release:
-    name: Build, scan and deploy
+    name: Build, scan and publish
     needs: [static, database]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -208,7 +208,7 @@ jobs:
 
       # Run from the scanner's own image, pinned by digest, not through
       # aquasecurity/trivy-action: in March 2026 that action's tags were moved to a
-      # credential stealer, and this job holds a registry token and a deploy key.
+      # credential stealer, and this job holds a registry token.
       - name: Scan it with Trivy
         run: >-
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
@@ -223,19 +223,29 @@ jobs:
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE"
 
-      # CI never talks to the cluster and holds no credential for it. It commits the new
-      # tag to the manifests repository, and Argo CD deploys what that repository says.
-      - name: Check out the manifests
-        if: github.event_name == 'push'
-        uses: actions/checkout@v7
-        with:
-          repository: Nameless770/GitOps
-          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
-          path: gitops
+  # --------------------------------------------------------------------------
+  # CI never talks to the cluster and holds no credential for it. It commits the new tag to
+  # the `deploy` branch, and Argo CD deploys what that branch says.
+  # --------------------------------------------------------------------------
+  deploy:
+    name: Deploy
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
 
-      - name: Deploy by committing the new tag
-        if: github.event_name == 'push'
-        working-directory: gitops/apps/cliniqo
+    # The only job that may write to the repository, so nothing but these lines runs in it.
+    # The token ends with the job: there is no key to store, so there is none to leak.
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: deploy
+
+      - name: Commit the new tag
+        working-directory: apps/cliniqo
         run: |
           sed -i "s/newTag: .*/newTag: $GITHUB_SHA/" kustomization.yaml
           grep -q "newTag: $GITHUB_SHA" kustomization.yaml # fail loudly if that line ever moves

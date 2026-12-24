@@ -174,9 +174,9 @@ watch it fail**, then restore it. A check that has never failed has never been t
 ### From a push to a running app
 
 Every push to `main` that passes these checks is built into an image, scanned with Trivy and
-deployed by Argo CD, which follows
-[the manifests repository](https://github.com/Nameless770/GitOps). That deployment is for
-synthetic data only, until the points under _Not decided yet_ are settled.
+deployed by Argo CD, which follows [the `deploy` branch](../../tree/deploy). The platform it
+runs on is [a repository of its own](https://github.com/Nameless770/GitOps). That deployment is
+for synthetic data only, until the points under _Not decided yet_ are settled.
 
 To run the same image on your own machine: `docker compose --profile app up -d --build`, then
 <http://localhost:3000>.
