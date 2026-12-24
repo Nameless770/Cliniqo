@@ -671,22 +671,81 @@ void randomUUID;
  * replaced, which 164.312(a)(2)(i) does not permit — so the flag has to actually stop
  * the user, and a self-service change has to exist for them to satisfy it.
  *
+ * The `(staff)` layout was then all that read it. A click between two staff pages does not
+ * run their layout again, so every link in the menu opened. `getSession` refuses now, and
+ * these keep the refusal there.
+ *
  * Fixed-string .includes(), not regexes — see the note at the top of this file.
  */
 {
   const layoutCode = stripComments(staffLayout);
   const staffCode = stripComments(staffDa);
+  const sessionCode = stripComments(session);
+  const authorizeCode = stripComments(authorize);
+  const sources = readdirSync('src', { recursive: true })
+    .map((file) => `src/${file.replaceAll('\\', '/')}`)
+    .filter((file) => file.endsWith('.ts') || file.endsWith('.tsx'));
 
   check(
     'Password change',
-    'must_change_password actually gates the staff layout',
-    layoutCode.includes('active.mustChangePassword') &&
-      layoutCode.includes('redirect(PASSWORD_CHANGE_PATH)'),
+    'a session with a temporary password is refused by default',
+    sessionCode.includes('allowTemporaryPassword = false') &&
+      sessionCode.includes('active?.mustChangePassword && !allowTemporaryPassword') &&
+      sessionCode.includes('redirect(PASSWORD_CHANGE_PATH)'),
+  );
+
+  /*
+   * One use each. The form and the action behind it, signing out, the shell around the
+   * form, a route that only asks whether anyone is signed in, and the authorization layer,
+   * which refuses it itself so that the refusal is audited.
+   */
+  const mayAccept = [
+    'src/app/(staff)/account/password/page.tsx',
+    'src/app/(staff)/layout.tsx',
+    'src/app/auth/google/start/route.ts',
+    'src/server/actions/auth.ts',
+    'src/server/auth/authorize.ts',
+    'src/server/data-access/staff.ts',
+  ];
+  const accepting = sources.flatMap((file) =>
+    stripComments(read(file))
+      .split('allowTemporaryPassword: true')
+      .slice(1)
+      .map(() => file),
   );
   check(
     'Password change',
-    'the change page itself is exempt (no redirect loop)',
-    layoutCode.includes('pathname !== PASSWORD_CHANGE_PATH'),
+    `only the known callers accept one (found: ${accepting.length})`,
+    accepting.sort().join() === mayAccept.join(),
+  );
+  check(
+    'Password change',
+    'the authorization layer refuses one, and audits it',
+    authorizeCode.includes("surface, context, 'password_change_required')") &&
+      authorizeCode.includes('redirect(PASSWORD_CHANGE_PATH)'),
+  );
+
+  /* The layout does not run for a click, so a page that asks for no session has no check. */
+  const unchecked = sources
+    .filter((file) => file.startsWith('src/app/(staff)/') && file.endsWith('/page.tsx'))
+    .filter((file) => {
+      const code = stripComments(read(file));
+      return !['await guardPage(', 'await getSession(', 'await requireSession('].some(
+        (call) => code.includes(call),
+      );
+    });
+  check(
+    'Password change',
+    `every staff page checks the session itself${unchecked.length ? ` (missing: ${unchecked.join(', ')})` : ''}`,
+    unchecked.length === 0,
+  );
+
+  /* It would be kept along with the layout, and followed forever. */
+  check(
+    'Password change',
+    'the staff layout redirects nowhere beneath itself',
+    layoutCode.split('redirect(').length === 2 &&
+      layoutCode.includes("redirect('/login')"),
   );
   check(
     'Password change',

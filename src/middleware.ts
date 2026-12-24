@@ -14,7 +14,7 @@ import { NextResponse, type NextRequest } from 'next/server';
  * because the next person assumes it is doing something.
  *
  * It exists solely to emit a CSP nonce. Session and permission checks remain where they
- * were: `(staff)/layout.tsx` for navigation, and `requirePermission` inside every
+ * were: in every staff page for navigation, and `requirePermission` inside every
  * operation. Do not add access control here.
  *
  * ==========================================================================
@@ -132,22 +132,9 @@ export function middleware(request: NextRequest) {
   headers.set('x-nonce', nonce);
 
   /*
-   * The current path, for the `(staff)` layout.
-   *
-   * A layout receives no pathname in the App Router, and the forced-password-change
-   * redirect has to know whether it is already ON the password page or it loops forever.
-   * This is a REQUEST header set by our own middleware, so it is not attacker-controlled
-   * the way an inbound header would be — `new Headers(request.headers)` then `.set()`
-   * overwrites any value a client tried to send under the same name.
-   *
-   * Still not access control: it decides where to send someone, never what they may read.
-   */
-  headers.set('x-pathname', request.nextUrl.pathname);
-
-  /*
    * Read back by `currentRequestId()` in server/audit/log.ts, which stamps it onto every
-   * audit row. Set on the REQUEST, like the two above, so it reaches server components and
-   * server actions through `headers()`.
+   * audit row. Set on the REQUEST, like the nonce above, so it reaches server components
+   * and server actions through `headers()`.
    */
   headers.set('x-request-id', requestId);
 

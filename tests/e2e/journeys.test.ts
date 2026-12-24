@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -1085,12 +1087,224 @@ describe('two-step sign-in', () => {
     expect(Number(live.rows[0]!.n)).toBe(0);
   });
 
+  it('leads to the change-password form when the password was temporary', async () => {
+    const { email, secret, userId } = await enrolledStaff();
+    const { codeFor, stepFor } = await import('@/server/auth/totp');
+    await appPool.query(
+      `UPDATE user_account SET must_change_password = true WHERE id = $1`,
+      [userId],
+    );
+
+    const session = visitor();
+    const challenge = await signIn(session, '/login', email);
+    const done = await session.routerSubmit(challenge, 'name="code"', {
+      code: codeFor(secret, stepFor(Date.now())),
+    });
+
+    expect(done.redirect).toBe('/account/password');
+  });
+
   it('sends someone with no challenge straight back to sign-in', async () => {
     /* The verify page grants nothing on its own: without the signed cookie there is no
        account to speak of, so there is nothing to reach by typing the URL. */
     const page = await visitor().get('/login/verify');
     expect(page.url).toContain('/login');
     expect(page.url).not.toContain('/verify');
+  });
+});
+
+/* --------------------------------------------------------- a temporary password */
+
+/*
+ * A password somebody else issued is a shared login until it is replaced, which
+ * 164.312(a)(2)(i) does not permit. The `(staff)` layout used to be all that enforced it,
+ * and this suite could not see what was wrong with that, because typing an address worked:
+ *
+ *   - a click between two staff pages does not run their layout again, so every link in the
+ *     menu opened;
+ *   - the layout redirected to a page beneath ITSELF. A browser keeps a layout it already
+ *     has, so it kept the redirect too: signing in showed a blank page that requested
+ *     itself about a hundred times a second.
+ *
+ * Both exist only once JavaScript is running, hence `routerGet` and `routerSubmit`.
+ */
+describe('a temporary password', () => {
+  const FORM = '/account/password';
+  /** A redirect to the form, as it appears in what the router receives. */
+  const SENT_TO_FORM = `NEXT_REDIRECT;replace;${FORM};`;
+  /** From the shell around every staff page, so it is there only if the layout ran. */
+  const SHELL = 'Skip to content';
+
+  /** An administrator of its own, so no other journey is affected. */
+  async function administrator({ temporary }: { temporary: boolean }) {
+    const { hashPassword } = await import('@/server/auth/password');
+    const email = `temporary-${randomUUID().slice(0, 8)}@e2e.local`;
+
+    const user = await appPool.query<{ id: string }>(
+      `INSERT INTO user_account (clinic_id, email, password_hash, full_name, status,
+                                 must_change_password)
+       VALUES ($1, $2, $3, 'E2E Temporary', 'active', $4) RETURNING id`,
+      [cast.clinicId, email, await hashPassword(PASSWORD), temporary],
+    );
+    const userId = user.rows[0]!.id;
+    await appPool.query(
+      `INSERT INTO user_role (user_id, role_id) SELECT $1, id FROM role WHERE code = 'admin'`,
+      [userId],
+    );
+
+    return { email, userId };
+  }
+
+  it('shows the form as soon as someone signs in, with JavaScript or without', async () => {
+    const { email } = await administrator({ temporary: true });
+
+    const plain = await signIn(visitor(), '/login', email);
+    expect(plain.url).toContain(FORM);
+    expect(text(plain.html)).toContain('Set a new password');
+
+    const session = visitor();
+    const scripted = await session.routerSubmit(
+      await session.get('/login'),
+      'name="email"',
+      { email, password: PASSWORD },
+    );
+    expect(scripted.redirect).toBe(FORM);
+    expect(scripted.payload).toContain('Set a new password');
+    expect(scripted.payload).not.toContain('NEXT_REDIRECT');
+  });
+
+  it('opens no other staff page, by address or by click, and reads nothing for one', async () => {
+    const { email, userId } = await administrator({ temporary: true });
+    const session = visitor();
+    await signIn(session, '/login', email);
+
+    /* Read from disk, so a page added later is covered without anyone remembering to. */
+    const pages = readdirSync('src/app/(staff)', { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('page.tsx'))
+      .map((file) => `/${dirname(file).replaceAll('\\', '/')}`)
+      .map((route) => route.replace('[id]', cast.patientId))
+      .filter((path) => path !== FORM);
+    expect(pages).toContain('/patients');
+
+    const opened: string[] = [];
+    for (const path of pages) {
+      const typed = await session.get(path);
+      if (!typed.url.endsWith(FORM)) opened.push(`${path}, by address`);
+
+      const first = await session.routerGet(path);
+      if (!first.includes(SENT_TO_FORM)) opened.push(`${path}, by a first request`);
+      /* The page is refused, not the layout around it. A layout that throws is the loop. */
+      if (!first.includes(SHELL)) opened.push(`${path}, breaking the layout`);
+
+      const clicked = await session.routerGet(path, FORM);
+      if (!clicked.includes(SENT_TO_FORM)) opened.push(`${path}, by click`);
+    }
+    expect(opened).toEqual([]);
+
+    const allowed = await appPool.query<{ action: string }>(
+      `SELECT DISTINCT action FROM audit_event
+        WHERE actor_user_id = $1 AND outcome = 'allowed'`,
+      [userId],
+    );
+    expect(allowed.rows.map((row) => row.action)).toEqual(['auth.login']);
+  });
+
+  it('changes nothing for someone who chose their own password', async () => {
+    const { email } = await administrator({ temporary: false });
+    const session = visitor();
+    const landed = await signIn(session, '/login', email);
+    expect(landed.url).toContain('/dashboard');
+
+    const clicked = await session.routerGet('/patients', '/dashboard');
+    expect(clicked).toContain('Tester');
+    expect(clicked).not.toContain('NEXT_REDIRECT');
+    /* This is also what proves the test above sent real clicks: the layout did not run. */
+    expect(clicked).not.toContain(SHELL);
+
+    const form = await session.get(FORM);
+    expect(text(form.html)).toContain('Nobody at the clinic can see your password');
+  });
+
+  it('refuses the actions of someone already signed in, and records the attempt', async () => {
+    const { email, userId } = await administrator({ temporary: false });
+    const { generateSecret, sealSecret } = await import('@/server/auth/totp');
+    const session = visitor();
+    await signIn(session, '/login', email);
+    await appPool.query(
+      `INSERT INTO user_totp (user_id, secret_sealed, confirmed_at) VALUES ($1, $2, now())`,
+      [userId, sealSecret(generateSecret(), process.env['SESSION_SECRET']!)],
+    );
+
+    /* Two forms left open in a tab while an administrator resets the password. */
+    const register = await session.get('/patients/new');
+    const security = await session.get('/account/security');
+    await appPool.query(
+      `UPDATE user_account SET must_change_password = true WHERE id = $1`,
+      [userId],
+    );
+
+    const surname = `Refused${randomUUID().slice(0, 8)}`;
+    const registered = await session.submit(register, 'name="legalFirstName"', {
+      legalFirstName: 'Never',
+      legalLastName: surname,
+      dateOfBirth: '1990-01-01',
+    });
+    expect(registered.url).toContain(FORM);
+    const patients = await appPool.query(
+      `SELECT 1 FROM patient WHERE legal_last_name = $1`,
+      [surname],
+    );
+    expect(patients.rowCount).toBe(0);
+
+    /* The password would be accepted: it is the temporary one, and its issuer knows it. */
+    const disabled = await session.submit(security, 'Turn off two-step sign-in', {
+      password: PASSWORD,
+    });
+    expect(disabled.url).toContain(FORM);
+    const factor = await appPool.query(
+      `SELECT 1 FROM user_totp WHERE user_id = $1 AND disabled_at IS NULL`,
+      [userId],
+    );
+    expect(factor.rowCount).toBe(1);
+
+    const denials = await appPool.query<{ metadata: Record<string, unknown> }>(
+      `SELECT metadata FROM audit_event WHERE actor_user_id = $1 AND action = 'authz.denied'`,
+      [userId],
+    );
+    expect(denials.rows.map((row) => row.metadata['reason'])).toContain(
+      'password_change_required',
+    );
+  });
+
+  it('still lets them sign out', async () => {
+    const { email } = await administrator({ temporary: true });
+    const session = visitor();
+    const form = await signIn(session, '/login', email);
+
+    expect((await session.submit(form, 'Sign out')).url).toContain('/login');
+    expect((await session.get(FORM)).url).toContain('/login');
+  });
+
+  it('gives everything back once the password is changed', async () => {
+    const { email } = await administrator({ temporary: true });
+    const session = visitor();
+    const form = await signIn(session, '/login', email);
+
+    const chosen = 'a-passphrase-only-its-owner-knows';
+    const changed = await session.submit(form, 'name="currentPassword"', {
+      currentPassword: PASSWORD,
+      password: chosen,
+      confirm: chosen,
+    });
+    /* Every session ends with the old password, this one included. */
+    expect(changed.url).toContain('/login');
+
+    const landed = await session.submit(await session.get('/login'), 'name="email"', {
+      email,
+      password: chosen,
+    });
+    expect(landed.url).toContain('/dashboard');
+    expect(await session.routerGet('/patients', '/dashboard')).toContain('Tester');
   });
 });
 

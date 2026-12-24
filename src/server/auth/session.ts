@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { cookies, headers } from 'next/headers';
+import { redirect } from 'next/navigation';
 import { cache } from 'react';
 
 import { getDb } from '@/db/client';
@@ -152,7 +153,7 @@ export type ActiveSession = {
 };
 
 /**
- * Resolve the current session, or null.
+ * Look the session up. Internal: callers use `getSession`, which adds the refusal below.
  *
  * Wrapped in React `cache()`, so several Server Components in one render share a single
  * database round trip rather than each re-querying.
@@ -162,7 +163,7 @@ export type ActiveSession = {
  * next request instead of whenever a token happens to expire — the difference between
  * revoking access and asking nicely.
  */
-export const getSession = cache(async (): Promise<ActiveSession | null> => {
+const readSession = cache(async (): Promise<ActiveSession | null> => {
   const jar = await cookies();
   const token = jar.get(sessionCookieName())?.value;
   if (!token) return null;
@@ -258,6 +259,39 @@ export const getSession = cache(async (): Promise<ActiveSession | null> => {
   };
 });
 
+/** Where an account with a temporary password is sent, and the one page it can open. */
+export const PASSWORD_CHANGE_PATH = '/account/password';
+
+type SessionOptions = {
+  /** Accept an account that has yet to replace a password somebody else gave it. */
+  allowTemporaryPassword?: boolean;
+};
+
+/**
+ * Resolve the current session, or null.
+ *
+ * REFUSES A TEMPORARY PASSWORD unless the caller asks for one by name. Whoever issued the
+ * password still knows it, so until it is replaced two people can sign in as this account,
+ * and unique user identification (164.312(a)(2)(i)) is what makes that unacceptable: the
+ * audit trail could not say which of them acted. Anything that asks for a session is
+ * therefore sent to the form instead, whether it is a page, an action or a route.
+ *
+ * By default, because the alternative is a flag every caller has to remember, and the one
+ * that forgets is a complete bypass that reads like ordinary code. `check:security` lists
+ * the callers allowed to opt out.
+ *
+ * `redirect()` works by throwing, so never call this inside a `catch` that swallows.
+ */
+export async function getSession({
+  allowTemporaryPassword = false,
+}: SessionOptions = {}): Promise<ActiveSession | null> {
+  const active = await readSession();
+  if (active?.mustChangePassword && !allowTemporaryPassword) {
+    redirect(PASSWORD_CHANGE_PATH);
+  }
+  return active;
+}
+
 /**
  * The session, or a thrown error.
  *
@@ -265,8 +299,8 @@ export const getSession = cache(async (): Promise<ActiveSession | null> => {
  * *authentication* only — it says someone is signed in, never that they may read a given
  * record. Authorization is a separate check, per operation (CLAUDE.md rule 2).
  */
-export async function requireSession(): Promise<ActiveSession> {
-  const active = await getSession();
+export async function requireSession(options?: SessionOptions): Promise<ActiveSession> {
+  const active = await getSession(options);
   if (!active) throw new Error('UNAUTHENTICATED');
   return active;
 }

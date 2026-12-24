@@ -29,7 +29,7 @@ export async function POST(): Promise<Response> {
   if (!config) return NextResponse.redirect(new URL('/login', 'http://localhost'), 303);
 
   // Already signed in — don't start a second identity flow over a live session.
-  if (await getSession()) {
+  if (await getSession({ allowTemporaryPassword: true })) {
     return NextResponse.redirect(new URL('/dashboard', config.redirectUri), 303);
   }
 
