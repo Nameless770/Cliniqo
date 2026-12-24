@@ -1,0 +1,45 @@
+# Runs before every rollout, from the image being rolled out, as the schema owner. If it
+# fails the deployment stops here and the version already running keeps running.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  backoffLimit: 2 # a broken migration fails the same way every time
+  template:
+    metadata:
+      labels: { app: migrate }
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: cliniqo
+          command: [node, scripts/migrate.js]
+          env:
+            - name: DATABASE_MIGRATION_URL
+              valueFrom:
+                secretKeyRef: { name: postgres, key: DATABASE_MIGRATION_URL }
+            - { name: NODE_EXTRA_CA_CERTS, value: /ca/tls.crt }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: ca, mountPath: /ca }
+      volumes:
+        - name: ca
+          secret:
+            secretName: postgres-tls
+            items: [{ key: tls.crt, path: tls.crt }]

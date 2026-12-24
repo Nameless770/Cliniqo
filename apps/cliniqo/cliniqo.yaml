@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cliniqo
+  annotations:
+    argocd.argoproj.io/sync-wave: "2" # after the migrations
+spec:
+  # No replicas here: the HorizontalPodAutoscaler below owns that number.
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 120
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } # an old pod leaves only once a new one is ready
+  selector:
+    matchLabels: { app: cliniqo }
+  template:
+    metadata:
+      labels: { app: cliniqo }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: cliniqo
+          image: cliniqo
+          ports: [{ name: http, containerPort: 3000 }]
+          envFrom:
+            - secretRef: { name: cliniqo } # DATABASE_URL, SESSION_SECRET
+          env:
+            # Not production: Cliniqo may not hold real patients yet (see its README), and
+            # production mode refuses to start without an https address.
+            - { name: APP_ENV, value: staging }
+            - { name: APP_URL, value: "http://cliniqo.localhost:8090" }
+            - { name: DATABASE_SSL, value: verify }
+            - { name: NODE_EXTRA_CA_CERTS, value: /ca/tls.crt }
+          readinessProbe: # includes the database: without it the app cannot serve anyone
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe: # does not: restarting the app never fixes a database
+            tcpSocket: { port: http }
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 } # let the ingress stop sending requests first
+          resources:
+            requests: { cpu: 200m, memory: 160Mi }
+            limits: { memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: ca, mountPath: /ca }
+            - { name: cache, mountPath: /app/.next/cache }
+      volumes:
+        - name: ca
+          secret:
+            secretName: postgres-tls
+            items: [{ key: tls.crt, path: tls.crt }] # the certificate, not its private key
+        - { name: cache, emptyDir: {} }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cliniqo
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: cliniqo }
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cliniqo
+spec:
+  selector: { app: cliniqo }
+  ports: [{ port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cliniqo
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: cliniqo.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: cliniqo, port: { number: 80 } }
