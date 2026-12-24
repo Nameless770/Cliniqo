@@ -1517,9 +1517,14 @@ void randomUUID;
  * `purpose` — the free text a clinician types to justify emergency access. A database blip
  * during a break-glass request would have written that justification into the application
  * log. `describeError` logs the class and code instead; this keeps it that way.
+ *
+ * That covers our own calls. Next logs whatever nobody catches, in full, so the values also
+ * have to be out of the error itself. The database handle does that for every query, which
+ * holds only while it is the one way in.
  */
 {
   const offenders = [];
+  const waysIn = [];
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = `${dir}/${entry.name}`;
@@ -1529,6 +1534,7 @@ void randomUUID;
         for (const m of code.matchAll(/console\.\w+\(([^;]*)\);/g)) {
           if (/\.message\b/.test(m[1])) offenders.push(full.replace(/^src\//, ''));
         }
+        if (/'(pg|drizzle-orm\/node-postgres)'|\$client\b/.test(code)) waysIn.push(full);
       }
     }
   };
@@ -1538,6 +1544,19 @@ void randomUUID;
     'Log exhaust',
     `no log line prints an error message${offenders.length ? ` (found in: ${[...new Set(offenders)].join(', ')})` : ''}`,
     offenders.length === 0,
+  );
+
+  const handle = stripComments(read('src/db/client.ts'));
+  check(
+    'Log exhaust',
+    'a failed query leaves the database handle without its values',
+    handle.includes('NodePgPreparedQuery.prototype[method] = async function') &&
+      handle.includes('throw withoutValues(error)'),
+  );
+  check(
+    'Log exhaust',
+    `every query goes through that handle (reached from: ${waysIn.join(', ')})`,
+    waysIn.join() === 'src/db/client.ts',
   );
 }
 

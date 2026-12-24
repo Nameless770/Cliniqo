@@ -11,8 +11,9 @@
 
 import 'server-only';
 
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool, types } from 'pg';
+import { DrizzleQueryError } from 'drizzle-orm';
+import { drizzle, NodePgPreparedQuery } from 'drizzle-orm/node-postgres';
+import { DatabaseError, Pool, types } from 'pg';
 
 import { getEnv, type ServerEnv } from '@/env/server';
 import { describeError } from '@/lib/pg-errors';
@@ -89,11 +90,60 @@ function createPool(env: ServerEnv): Pool {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Failed queries                                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The same failure, without the values the query carried.
+ *
+ * Next logs an error nobody catches in full. Drizzle's holds every bound value, and
+ * PostgreSQL's repeats them (`invalid input syntax for type date: "…"`, `Key (email)=(…)
+ * already exists`), so one failed patient search put the name someone typed in the log.
+ *
+ * An allow-list, so that whatever a later driver adds stays out. What is left still finds
+ * the fault: the SQL with `$1` in place of a value, the SQLSTATE, and the table, column or
+ * constraint. A connection error never saw a value, so it is kept whole.
+ */
+function withoutValues(error: unknown): unknown {
+  if (!(error instanceof DrizzleQueryError)) return error;
+
+  let { cause } = error;
+  if (cause instanceof DatabaseError) {
+    const { code, table, column, constraint, routine } = cause;
+    cause = Object.assign(
+      new DatabaseError(
+        `SQLSTATE ${code} (PostgreSQL's own words are withheld: they can quote patient data)`,
+        cause.length,
+        cause.name,
+      ),
+      { code, table, column, constraint, routine },
+    );
+  }
+
+  return new DrizzleQueryError(error.query, ['withheld'], cause);
+}
+
+/* -------------------------------------------------------------------------- */
 /* Drizzle                                                                    */
 /* -------------------------------------------------------------------------- */
 
 function createDb() {
   const env = getEnv();
+
+  /*
+   * Drizzle has no setting for this. Every query runs through this class, in a transaction
+   * or outside one, so wrapping it covers them all and no page has to remember to catch.
+   */
+  for (const method of ['execute', 'all'] as const) {
+    const run = NodePgPreparedQuery.prototype[method];
+    NodePgPreparedQuery.prototype[method] = async function (...args) {
+      try {
+        return await run.apply(this, args);
+      } catch (error) {
+        throw withoutValues(error);
+      }
+    };
+  }
 
   return drizzle(createPool(env), {
     schema,

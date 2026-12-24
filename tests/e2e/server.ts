@@ -36,6 +36,8 @@ export const E2E_CLINIC_ID = '0e2e0000-0000-4000-8000-000000000001';
 
 export type RunningApp = {
   baseUrl: string;
+  /** Everything the server has printed so far, both streams. */
+  output: () => string;
   stop: () => Promise<void>;
 };
 
@@ -168,6 +170,7 @@ export async function startApp(
       if (res.ok) {
         return {
           baseUrl,
+          output: () => log.join(''),
           stop: () =>
             new Promise<void>((resolve) => {
               if (child.exitCode !== null) return resolve();

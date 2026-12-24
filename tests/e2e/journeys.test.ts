@@ -142,6 +142,21 @@ describe('staff sign-in and role boundaries', () => {
     expect(page.url).toMatch(/forbidden|dashboard|login/);
   });
 
+  it('keeps a typed name out of the server log when the search fails', async () => {
+    const session = visitor();
+    await signIn(session, '/login', cast.receptionEmail);
+    const patients = await session.get('/patients');
+
+    /* PostgreSQL has no way to store a NUL, so it refuses this query, name and all. */
+    const result = await session.submit(patients, 'name="q"', { q: 'Quillfeather\0' });
+    expect(result.status).toBe(500);
+
+    /* Nobody catches that error, so Next logs it. PostgreSQL's code is printed after the
+       values: waiting for it is what stops this passing on a line that has not arrived. */
+    await expect.poll(app.output, { timeout: 5_000 }).toContain('22021');
+    expect(app.output()).not.toContain('Quillfeather');
+  });
+
   it('ends the session on sign-out', async () => {
     const session = visitor();
     const dashboard = await signIn(session, '/login', cast.adminEmail);
