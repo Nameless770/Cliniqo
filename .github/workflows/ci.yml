@@ -48,9 +48,9 @@ jobs:
       DATABASE_MIGRATION_URL: postgres://cliniqo_owner:unused@127.0.0.1:5432/cliniqo
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -128,9 +128,9 @@ jobs:
       DATABASE_URL: postgres://cliniqo_app:ci_app_local_only@127.0.0.1:5432/cliniqo
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -183,3 +183,64 @@ jobs:
             echo "::error::Expected at least 8 end-to-end journeys, found $e2e."
             exit 1
           fi
+
+  # --------------------------------------------------------------------------
+  # One image per commit. A pull request stops after the scan; a push to main ships it.
+  # --------------------------------------------------------------------------
+  release:
+    name: Build, scan and deploy
+    needs: [static, database]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      packages: write # this repository's own container registry, nothing else
+
+    env:
+      IMAGE: ghcr.io/nameless770/cliniqo:${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the image
+        run: docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$IMAGE" .
+
+      # Run from the scanner's own image, pinned by digest, not through
+      # aquasecurity/trivy-action: in March 2026 that action's tags were moved to a
+      # credential stealer, and this job holds a registry token and a deploy key.
+      - name: Scan it with Trivy
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$IMAGE"
+
+      - name: Push it to the registry
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+
+      # CI never talks to the cluster and holds no credential for it. It commits the new
+      # tag to the manifests repository, and Argo CD deploys what that repository says.
+      - name: Check out the manifests
+        if: github.event_name == 'push'
+        uses: actions/checkout@v7
+        with:
+          repository: Nameless770/GitOps
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          path: gitops
+
+      - name: Deploy by committing the new tag
+        if: github.event_name == 'push'
+        working-directory: gitops/apps/cliniqo
+        run: |
+          sed -i "s/newTag: .*/newTag: $GITHUB_SHA/" kustomization.yaml
+          grep -q "newTag: $GITHUB_SHA" kustomization.yaml # fail loudly if that line ever moves
+          git diff --quiet && exit 0                        # a re-run of a deployed commit
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "deploy: cliniqo ${GITHUB_SHA::7}"
+          git push

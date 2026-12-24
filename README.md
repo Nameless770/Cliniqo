@@ -171,6 +171,16 @@ production is never a fixture.
 When you add a check that is meant to prevent something, **break the thing on purpose and
 watch it fail**, then restore it. A check that has never failed has never been tested.
 
+### From a push to a running app
+
+Every push to `main` that passes these checks is built into an image, scanned with Trivy and
+deployed by Argo CD, which follows
+[the manifests repository](https://github.com/Nameless770/GitOps). That deployment is for
+synthetic data only, until the points under _Not decided yet_ are settled.
+
+To run the same image on your own machine: `docker compose --profile app up -d --build`, then
+<http://localhost:3000>.
+
 ---
 
 ## Layout
