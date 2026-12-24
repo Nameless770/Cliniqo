@@ -9,7 +9,10 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: "1"
 spec:
-  backoffLimit: 2 # a broken migration fails the same way every time
+  # The one thing a release waits for, so it must end: failed, if not done. Argo CD then tries
+  # again, with the newest commit.
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
   template:
     metadata:
       labels: { app: migrate }
