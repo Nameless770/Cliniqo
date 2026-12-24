@@ -1,8 +1,15 @@
 node_modules
 .next
+.next-e2e
 .git
+.github
+.claude
 .env
-.env.local
+.env.*
+!.env.example
 *.pem
 *.key
 docs
+tests
+Dockerfile
+docker-compose.yml

@@ -1,4 +1,7 @@
-# Local development database only.
+# Local development only.
+#
+#   docker compose up -d                  the database, for `npm run dev`
+#   docker compose --profile app up -d    the database, the migrations and the built app
 #
 # NOT a production topology. Production Postgres must be a managed, encrypted-at-rest
 # instance from a vendor with a signed Business Associate Agreement — see CLAUDE.md.
@@ -22,11 +25,48 @@ services:
       - '127.0.0.1:5432:5432'
     volumes:
       - cliniqo_pgdata:/var/lib/postgresql/data
+    configs:
+      # Runs once, on an empty volume. Migration 0001 keeps a role that already exists.
+      - source: app-role
+        target: /docker-entrypoint-initdb.d/app-role.sql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U cliniqo_owner -d cliniqo']
       interval: 5s
       timeout: 5s
       retries: 10
+
+  migrate:
+    profiles: [app]
+    build: .
+    image: cliniqo:local
+    command: node scripts/migrate.js
+    environment:
+      # migrate.js refuses a plaintext connection in production, and this database has no TLS.
+      NODE_ENV: development
+      DATABASE_SSL: disable
+      DATABASE_MIGRATION_URL: postgres://cliniqo_owner:cliniqo_local_dev@postgres:5432/cliniqo
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    profiles: [app]
+    image: cliniqo:local
+    ports:
+      - '127.0.0.1:3000:3000'
+    environment:
+      APP_ENV: development
+      APP_URL: http://localhost:3000
+      DATABASE_SSL: disable
+      DATABASE_URL: postgres://cliniqo_app:localtest@postgres:5432/cliniqo
+      SESSION_SECRET: local-compose-only-not-a-real-secret-0123456789
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+configs:
+  app-role:
+    content: CREATE ROLE cliniqo_app LOGIN PASSWORD 'localtest';
 
 volumes:
   cliniqo_pgdata:

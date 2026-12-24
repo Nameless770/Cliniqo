@@ -59,6 +59,12 @@ const nextConfig: NextConfig = {
    */
   distDir: process.env.NEXT_DIST_DIR || '.next',
 
+  /**
+   * Set by the Dockerfile only: a self-contained server without the full node_modules.
+   * Not the default, because `next start` (the end-to-end suite) does not support it.
+   */
+  output: process.env.NEXT_OUTPUT === 'standalone' ? 'standalone' : undefined,
+
   /** Do not advertise the framework version to attackers scanning for known CVEs. */
   poweredByHeader: false,
 
