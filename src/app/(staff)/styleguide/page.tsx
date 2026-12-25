@@ -1,3 +1,5 @@
+import { redirect } from 'next/navigation';
+
 import {
   Badge,
   Button,
@@ -15,6 +17,7 @@ import {
   Th,
   Tr,
 } from '@/components/ui';
+import { getSession } from '@/server/auth/session';
 
 import { InteractiveDemos } from './Interactive';
 import styles from './styleguide.module.css';
@@ -30,7 +33,9 @@ export const metadata = { title: 'Styleguide · Cliniqo' };
  * Every value shown here is invented. No PHI appears on this page, and none should ever
  * be added to it — a styleguide is the kind of page that gets shared in a ticket.
  */
-export default function StyleguidePage() {
+export default async function StyleguidePage() {
+  if (!(await getSession())) redirect('/login');
+
   return (
     <div className={styles.page}>
       <header className={styles.header}>

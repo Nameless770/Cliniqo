@@ -128,7 +128,8 @@ forget and becomes something the codebase has no path for.
 A `'use server'` function is a **public HTTP endpoint**. Anyone who can reach the app can
 call it with any arguments. So, in this order:
 
-1. Resolve the session; reject if absent.
+1. Resolve the session; reject if absent, or if its password is still a temporary one.
+   `getSession` and everything in `authorize.ts` do the second part by default.
 2. Re-check authorization **in the action itself**. The `(staff)` layout guard is UX and
    defence in depth, never the access-control boundary — CLAUDE.md rule 2.
 3. Validate every input with a zod schema, through `formFields()` rather than raw FormData.
@@ -143,10 +144,13 @@ authenticated ones — see `actions/account-claim.ts`, split out for exactly tha
 ## Route groups
 
 `(auth)` and `(staff)` are parenthesised, so they do **not** appear in URLs — `/login`, not
-`/auth/login`. The grouping exists so the session check has exactly one home: `(staff)/layout.tsx`.
+`/auth/login`. The grouping gives every staff page one shell, in `(staff)/layout.tsx`.
 
-Adding an authenticated page means putting it under `(staff)/`, and it inherits the guard.
-Putting it elsewhere is the mistake the structure is shaped to make visible.
+**A page does not inherit a guard from that layout.** A browser keeps a layout it already
+has, so a click from one staff page to another runs the new page and not the layout. Adding
+an authenticated page means putting it under `(staff)/` **and** starting it with
+`guardPage(...)`, or with `getSession()` if it needs no permission. `check:security` fails
+on a staff page that does neither.
 
 ---
 

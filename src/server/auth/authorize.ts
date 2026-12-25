@@ -6,7 +6,13 @@ import { getDb } from '@/db/client';
 import type { Permission } from '@/lib/permissions';
 import { writeAuditEvent, type AuditEntityType } from '@/server/audit/log';
 
-import { getSession, requestMeta, safeInet, type ActiveSession } from './session';
+import {
+  getSession,
+  PASSWORD_CHANGE_PATH,
+  requestMeta,
+  safeInet,
+  type ActiveSession,
+} from './session';
 import { describeError } from '@/lib/pg-errors';
 
 /**
@@ -25,6 +31,9 @@ import { describeError } from '@/lib/pg-errors';
  * Both DENY BY DEFAULT and both AUDIT THE DENIAL. Neither returns a boolean, on purpose:
  * a boolean can be ignored, and `if (!allowed)` is a line somebody eventually forgets to
  * write. These either hand back a session or stop execution.
+ *
+ * An account still on a temporary password holds no permission here, whatever its roles
+ * say. Both shapes send it to the form that replaces the password.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -69,9 +78,11 @@ export type AuthzContext = {
  */
 async function auditDenial(
   session: ActiveSession,
-  permission: Permission,
+  permission: Permission | null,
   surface: 'action' | 'route',
   context?: AuthzContext,
+  /** Set when something other than a missing permission caused the refusal. */
+  reason?: 'password_change_required',
 ): Promise<void> {
   try {
     const { ip, userAgent } = await requestMeta();
@@ -94,12 +105,38 @@ async function auditDenial(
         entityId: context?.entityId ?? null,
         purpose: context?.purpose ?? null,
         // Names of things, never values of things.
-        metadata: { permission, surface, heldRoles: session.roles },
+        metadata: {
+          permission,
+          surface,
+          heldRoles: session.roles,
+          ...(reason && { reason }),
+        },
       });
     });
   } catch (error) {
     console.error('[authz] failed to record denial:', describeError(error));
   }
+}
+
+/**
+ * The session to check a permission against, or null when nobody is signed in.
+ *
+ * `getSession` would refuse a temporary password too. Asking for it by name is what gets
+ * the refusal into the audit log, beside every other one.
+ */
+async function sessionToAuthorize(
+  permission: Permission | null,
+  surface: 'action' | 'route',
+  context?: AuthzContext,
+): Promise<ActiveSession | null> {
+  const session = await getSession({ allowTemporaryPassword: true });
+
+  if (session?.mustChangePassword) {
+    await auditDenial(session, permission, surface, context, 'password_change_required');
+    redirect(PASSWORD_CHANGE_PATH);
+  }
+
+  return session;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -121,7 +158,7 @@ export async function requirePermission(
   permission: Permission,
   context?: AuthzContext,
 ): Promise<ActiveSession> {
-  const session = await getSession();
+  const session = await sessionToAuthorize(permission, 'action', context);
 
   if (!session) {
     throw new AuthorizationError('UNAUTHENTICATED');
@@ -146,7 +183,7 @@ export async function requireAnyPermission(
   permissions: readonly Permission[],
   context?: AuthzContext,
 ): Promise<ActiveSession> {
-  const session = await getSession();
+  const session = await sessionToAuthorize(permissions[0]!, 'action', context);
 
   if (!session) {
     throw new AuthorizationError('UNAUTHENTICATED');
@@ -169,7 +206,7 @@ export async function requireAnyPermission(
  * `requirePermission` is visible in review.
  */
 export async function requireAuthenticated(): Promise<ActiveSession> {
-  const session = await getSession();
+  const session = await sessionToAuthorize(null, 'action');
   if (!session) throw new AuthorizationError('UNAUTHENTICATED');
   return session;
 }
@@ -195,7 +232,7 @@ export async function guardPage(
   permission: Permission,
   context?: AuthzContext,
 ): Promise<ActiveSession> {
-  const session = await getSession();
+  const session = await sessionToAuthorize(permission, 'route', context);
 
   if (!session) {
     redirect('/login');

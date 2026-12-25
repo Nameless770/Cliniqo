@@ -1,4 +1,3 @@
-import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 import { AppShell } from '@/components/shell/AppShell';
@@ -9,7 +8,9 @@ import { staffAccessRequestBadge } from '@/server/data-access/staff';
 /**
  * Route group `(staff)` — every authenticated route lives beneath this layout.
  *
- * The single choke point for the SESSION check: no session, no page.
+ * Draws the shell. NOT A CHECK THE PAGES CAN RELY ON: a browser keeps a layout it already
+ * has, so a click from one staff page to another runs the new page and not this. Every page
+ * beneath checks the session itself, through `guardPage` or `getSession`.
  *
  * IMPORTANT: this is authentication, not authorization. It answers "is someone signed
  * in", never "may this person read this record". Per CLAUDE.md rule 2 every server action
@@ -17,39 +18,23 @@ import { staffAccessRequestBadge } from '@/server/data-access/staff';
  * depth and a redirect convenience. Treating it as the access-control boundary is exactly
  * how a direct call to an unguarded action leaks a chart.
  */
-/** The one page a user with an expired credential may still reach. */
-const PASSWORD_CHANGE_PATH = '/account/password';
-
 export default async function StaffLayout({ children }: { children: React.ReactNode }) {
-  const active = await getSession();
+  const active = await getSession({ allowTemporaryPassword: true });
 
   if (!active) redirect('/login');
 
   /*
-   * Forced password change.
+   * With a temporary password only the form that replaces it opens, so the menu is empty
+   * and nothing is counted for it.
    *
-   * `must_change_password` was stored, selected into the session, and READ BY NOTHING —
-   * a flag the setup flow sets and no code acted on. An account whose password was
-   * issued or reset by another person is a shared login until that person's copy stops
-   * working, and HIPAA's unique user identification rule (164.312(a)(2)(i)) is what makes
-   * that unacceptable: the audit trail cannot attribute an action to one human if two can
-   * sign in as them.
-   *
-   * Enforced here rather than in `guardPage` because three pages (dashboard, forbidden,
-   * styleguide) do not call it — this layout is the only thing every staff route passes
-   * through. The pathname comes from the header our middleware sets.
+   * NEVER REDIRECT TO THE FORM FROM HERE. The form is beneath this layout, so the browser
+   * would keep the layout, and the redirect with it, and follow it without end.
    */
-  if (active.mustChangePassword) {
-    const pathname = (await headers()).get('x-pathname') ?? '';
-    if (pathname !== PASSWORD_CHANGE_PATH) redirect(PASSWORD_CHANGE_PATH);
-  }
+  const permissions = active.mustChangePassword ? new Set<string>() : active.permissions;
 
   /* Each is null for anyone lacking the permission its screen needs; both gate themselves. */
-  const pendingReviews = await breakGlassReviewBadge(active.permissions, active.clinicId);
-  const accessRequests = await staffAccessRequestBadge(
-    active.permissions,
-    active.clinicId,
-  );
+  const pendingReviews = await breakGlassReviewBadge(permissions, active.clinicId);
+  const accessRequests = await staffAccessRequestBadge(permissions, active.clinicId);
 
   const badges: Record<string, number> = {};
   if (pendingReviews) badges['/break-glass'] = pendingReviews;
@@ -59,7 +44,7 @@ export default async function StaffLayout({ children }: { children: React.ReactN
     <AppShell
       userName={active.fullName}
       roles={active.roles}
-      permissions={[...active.permissions]}
+      permissions={[...permissions]}
       clinicName={active.clinicName}
       badges={badges}
     >

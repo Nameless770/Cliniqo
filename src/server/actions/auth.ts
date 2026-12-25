@@ -20,6 +20,7 @@ import { checkIpRateLimit, recordAttempt } from '@/server/auth/rate-limit';
 import {
   createSession,
   getSession,
+  PASSWORD_CHANGE_PATH,
   requestMeta,
   revokeSession,
   safeInet,
@@ -102,6 +103,7 @@ export async function login(
       status: userAccount.status,
       failedLoginCount: userAccount.failedLoginCount,
       lockedUntil: userAccount.lockedUntil,
+      mustChangePassword: userAccount.mustChangePassword,
     })
     .from(userAccount)
     .where(and(eq(userAccount.email, email), isNull(userAccount.archivedAt)))
@@ -280,7 +282,7 @@ export async function login(
     expires: created.absoluteExpiresAt,
   });
 
-  redirect('/dashboard');
+  redirect(account.mustChangePassword ? PASSWORD_CHANGE_PATH : '/dashboard');
 }
 
 /**
@@ -291,7 +293,7 @@ export async function login(
  * workstation, a proxy log — could keep using.
  */
 export async function logout(): Promise<void> {
-  const active = await getSession();
+  const active = await getSession({ allowTemporaryPassword: true });
 
   if (active) {
     await revokeSession(active.sessionId, 'logout');

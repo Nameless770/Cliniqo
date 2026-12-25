@@ -14,6 +14,10 @@
  * re-rendered HTML. The only thing not exercised is client-side React, which is the one
  * layer that holds no authorization and no PHI rules.
  *
+ * WHAT THAT MISSES, and `routerGet` / `routerSubmit` cover. With JavaScript running, the
+ * same clicks reach the server as different requests: not "this page", but "the part of
+ * this page I do not have yet". Layouts the browser already holds are not run for them.
+ *
  * A useful side effect: every journey in this suite is also a proof the application works
  * without JavaScript, which for a clinic is an accessibility property worth having.
  */
@@ -99,6 +103,20 @@ export type PageResponse = {
   /** Every URL passed through, so a test can assert where a redirect landed. */
   trail: string[];
 };
+
+/**
+ * Next's own record of what is on screen, for a page under `(staff)`.
+ *
+ * Internal to Next, so an upgrade may change it. The journeys that use it include one as an
+ * ordinary account, which fails if this stops being understood.
+ */
+function onScreenTree(path: string): string {
+  let tree: unknown = ['__PAGE__', {}];
+  for (const segment of ['(staff)', ...path.split('/').filter(Boolean)].reverse()) {
+    tree = [segment, { children: tree }];
+  }
+  return encodeURIComponent(JSON.stringify(['', { children: tree }]));
+}
 
 /**
  * One user's session: a cookie jar and the requests made with it.
@@ -207,6 +225,21 @@ export class BrowserSession {
     return response;
   }
 
+  /** The form on `page` whose markup contains `find`, and its fields with `values` applied. */
+  private fill(page: PageResponse, find: string, values: Record<string, string>) {
+    const forms = parseForms(page.html, page.url);
+    const form = forms.find((f) => f.html.includes(find));
+    if (!form) {
+      throw new Error(
+        `no form matching ${JSON.stringify(find)} on ${page.url} (${forms.length} form(s) present)`,
+      );
+    }
+
+    const overridden = new Set(Object.keys(values));
+    const kept = form.fields.filter(([name]) => !overridden.has(name));
+    return { form, fields: [...kept, ...Object.entries(values)] };
+  }
+
   /**
    * Submit a form from a page, the way a browser without JavaScript would.
    *
@@ -218,21 +251,10 @@ export class BrowserSession {
     find: string,
     values: Record<string, string> = {},
   ): Promise<PageResponse> {
-    const forms = parseForms(page.html, page.url);
-    const form = forms.find((f) => f.html.includes(find));
-    if (!form) {
-      throw new Error(
-        `no form matching ${JSON.stringify(find)} on ${page.url} (${forms.length} form(s) present)`,
-      );
-    }
+    const { form, fields } = this.fill(page, find, values);
 
     const body = new FormData();
-    const overridden = new Set(Object.keys(values));
-    for (const [name, value] of form.fields) {
-      if (overridden.has(name)) continue;
-      body.append(name, value);
-    }
-    for (const [name, value] of Object.entries(values)) body.append(name, value);
+    for (const [name, value] of fields) body.append(name, value);
 
     const response = await fetch(form.action, {
       method: form.method === 'GET' ? 'GET' : 'POST',
@@ -242,6 +264,69 @@ export class BrowserSession {
     });
     this.absorb(response);
     return this.follow(response, [form.action]);
+  }
+
+  /**
+   * Open a page the way a click does once JavaScript is running.
+   *
+   * `onScreen` is the staff page the click happens on. Naming it is what makes this a click:
+   * the server then renders only what differs and skips the layout both pages share. Without
+   * it, this is a router that has loaded nothing yet.
+   *
+   * Returns React's serialised tree: what the browser would show, redirects included.
+   */
+  async routerGet(path: string, onScreen?: string): Promise<string> {
+    /* Redirects are followed: Next answers 307 to the same address with a cache key added. */
+    const response = await fetch(new URL(path, this.baseUrl), {
+      headers: {
+        cookie: this.cookieHeader(),
+        rsc: '1',
+        ...(onScreen
+          ? { 'next-router-state-tree': onScreenTree(onScreen), 'next-url': onScreen }
+          : {}),
+      },
+    });
+    this.absorb(response);
+    return response.text();
+  }
+
+  /**
+   * Submit a form the way the page does once JavaScript is running.
+   *
+   * When the action redirects, `payload` is already the page it redirects to.
+   */
+  async routerSubmit(
+    page: PageResponse,
+    find: string,
+    values: Record<string, string> = {},
+  ): Promise<{ payload: string; redirect: string | null }> {
+    const { form, fields } = this.fill(page, find, values);
+    const reference = fields.find(([name]) => /^\$ACTION_\d+:0$/.test(name));
+    if (!reference) throw new Error(`${JSON.stringify(find)} posts to no server action`);
+
+    /* React's encoding of `action(previousState, formData)`: field 0 holds the arguments, and
+       `$K1` in it points at the form's own fields, each prefixed `_1_`. */
+    const body = new FormData();
+    for (const [name, value] of fields) {
+      if (!name.startsWith('$ACTION')) body.append(`_1_${name}`, value);
+    }
+    body.append('0', '[{},"$K1"]');
+
+    const response = await fetch(form.action, {
+      method: 'POST',
+      headers: {
+        cookie: this.cookieHeader(),
+        accept: 'text/x-component',
+        'next-action': (JSON.parse(reference[1]) as { id: string }).id,
+      },
+      body,
+      redirect: 'manual',
+    });
+    this.absorb(response);
+    return {
+      payload: await response.text(),
+      redirect: response.headers.get('x-action-redirect')?.split(';')[0] ?? null,
+    };
   }
 }
 

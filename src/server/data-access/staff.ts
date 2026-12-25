@@ -599,7 +599,7 @@ export async function changeOwnPassword(
   const { writeAuditEvent } = await import('@/server/audit/log');
   const { requestMeta, safeInet } = await import('@/server/auth/session');
 
-  const active = await requireSession();
+  const active = await requireSession({ allowTemporaryPassword: true });
   const db = getDb();
 
   const [account] = await db

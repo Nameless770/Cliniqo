@@ -7,8 +7,8 @@ import { ChangePasswordForm } from './ChangePasswordForm';
  *
  * Deliberately NOT behind `guardPage`. There is no permission for this — every account
  * may change its own credential — and gating it would break the case it exists for: an
- * account flagged `must_change_password` is redirected here by the layout, so requiring
- * an extra grant would strand exactly the user who cannot get anywhere else.
+ * account flagged `must_change_password` is sent here by `getSession`, so requiring an
+ * extra grant would strand exactly the user who cannot get anywhere else.
  *
  * `requireSession` still applies, so an anonymous visitor is bounced to /login. That is
  * authentication, which this page does need; authorization is the part that does not
@@ -18,7 +18,7 @@ export const metadata = { title: 'Change password · Cliniqo' };
 export const dynamic = 'force-dynamic';
 
 export default async function ChangePasswordPage() {
-  const session = await requireSession();
+  const session = await requireSession({ allowTemporaryPassword: true });
   const forced = session.mustChangePassword;
 
   return (

@@ -23,6 +23,7 @@ import { checkIpRateLimit, recordAttempt } from '@/server/auth/rate-limit';
 import {
   createSession,
   getSession,
+  PASSWORD_CHANGE_PATH,
   requestMeta,
   safeInet,
   sessionCookieName,
@@ -127,10 +128,11 @@ export async function verifyMfaAction(
   /* Only now does a session exist, and the `auth.login` row is written with it — so the
      log never shows a sign-in that did not finish. */
   const created = await db.transaction(async (tx) => {
-    await tx
+    const [account] = await tx
       .update(userAccount)
       .set({ lastLoginAt: new Date() })
-      .where(eq(userAccount.id, pending.userId));
+      .where(eq(userAccount.id, pending.userId))
+      .returning({ mustChangePassword: userAccount.mustChangePassword });
 
     const newSession = await createSession(tx, pending.userId, ip, userAgent);
 
@@ -150,7 +152,7 @@ export async function verifyMfaAction(
       },
     });
 
-    return newSession;
+    return { ...newSession, mustChangePassword: account?.mustChangePassword };
   });
 
   await clearChallenge();
@@ -161,7 +163,7 @@ export async function verifyMfaAction(
     expires: created.absoluteExpiresAt,
   });
 
-  redirect('/dashboard');
+  redirect(created.mustChangePassword ? PASSWORD_CHANGE_PATH : '/dashboard');
 }
 
 /* -------------------------------------------------------------------------- */

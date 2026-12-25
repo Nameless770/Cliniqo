@@ -1,6 +1,8 @@
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 
 import { EmptyState } from '@/components/ui';
+import { getSession } from '@/server/auth/session';
 
 /**
  * 403.
@@ -16,7 +18,9 @@ import { EmptyState } from '@/components/ui';
  */
 export const metadata = { title: 'Not permitted · Cliniqo' };
 
-export default function ForbiddenPage() {
+export default async function ForbiddenPage() {
+  if (!(await getSession())) redirect('/login');
+
   return (
     <EmptyState
       title="You do not have access to that page"
