@@ -8,4 +8,4 @@ resources:
 images:
   - name: cliniqo
     newName: ghcr.io/nameless770/cliniqo
-    newTag: e5b3e93d8557b8f592112cf70e6297e2bf901ebd
+    newTag: 41bbbffcf386d5c35bd85ddd97327ea223fb85a9
