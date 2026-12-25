@@ -202,6 +202,7 @@ terminals, and screenshots.
 | `typecheck`               | `tsc --noEmit`                                           |
 | `db:generate`             | new migration from schema changes                        |
 | `db:migrate`              | apply migrations as the **owner** role                   |
+| `db:migrate-live`         | the same on the live database, before a release          |
 | `db:check`                | migration journal consistency                            |
 | `db:setup`                | migrate + set the local `cliniqo_app` password           |
 | `db:reset`                | destroy the local volume and rebuild                     |
