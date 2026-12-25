@@ -181,6 +181,28 @@ for synthetic data only, until the points under _Not decided yet_ are settled.
 To run the same image on your own machine: `docker compose --profile app up -d --build`, then
 <http://localhost:3000>.
 
+### The live site and its database
+
+Vercel also puts every push to `main` online, at <https://cliniqo-ochre.vercel.app>, within a
+minute or two and without waiting for the checks above. It never changes the database. So
+when `drizzle/` has a new migration, do this **before you push**:
+
+1. Run `npm run db:migrate-live`.
+2. In Vercel, open **Storage**, then **cliniqo-live**, and click **Copy Snippet**. The script
+   takes the address from the clipboard, applies what is missing and tells you when it is safe
+   to push.
+
+If you forget, nothing breaks. Vercel asks the database first, stops the build with
+`RELEASE STOPPED`, emails you, and leaves the version already online where it is. Do the two
+steps, then choose **Redeploy** on the stopped deployment.
+
+The copied address is the owner's, and the owner can change anything in the database, the
+audit log included. That is why it is stored nowhere: the site can read everything in Vercel's
+settings, so a break-in there would find it.
+
+The script reads the Windows clipboard. On another system, set `DATABASE_MIGRATION_URL` to
+the address, without `-pooler`, and run `npm run db:migrate`.
+
 ---
 
 ## Layout

@@ -21,6 +21,7 @@
     "check:permissions": "node --env-file-if-exists=.env --conditions=react-server scripts/check-permissions.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env ./scripts/migrate.js",
+    "db:migrate-live": "node ./scripts/migrate-live.js",
     "db:check": "drizzle-kit check",
     "db:studio": "drizzle-kit studio",
     "db:setup": "npm run db:migrate && docker exec cliniqo-postgres psql -U cliniqo_owner -d cliniqo -c \"ALTER ROLE cliniqo_app WITH PASSWORD 'localtest'\"",

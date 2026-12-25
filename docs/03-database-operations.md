@@ -91,6 +91,18 @@ The migration runs as its own unit — an ECS pre-deploy task, a Kubernetes Job,
 backup verified  ->  migrate (owner role)  ->  deploy app (app role)  ->  smoke test
 ```
 
+### A release never goes out ahead of its migrations
+
+The Kubernetes platform runs the migration itself, as a Job, before each rollout. Vercel
+cannot: it would need the owner's address in its settings, and the running site can read
+those. There the order is kept from the other side. `vercel.json` runs
+`scripts/migrate.js --check` before every build, as the application role. It compares the
+migrations in the repository with the ones the database lists as applied, and fails the build
+if any is missing or if the database does not answer, so the previous version stays online.
+
+Migration 0027 lets `cliniqo_app` read that list, and only read it: a site that could write to
+it could claim to be up to date. The steps for whoever releases are in the README.
+
 ### `lock_timeout` is set to 10 seconds
 
 `scripts/migrate.js` sets this before applying anything. A migration needing `ACCESS
