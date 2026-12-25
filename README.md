@@ -198,7 +198,8 @@ steps, then choose **Redeploy** on the stopped deployment.
 
 The copied address is the owner's, and the owner can change anything in the database, the
 audit log included. That is why it is stored nowhere: the site can read everything in Vercel's
-settings, so a break-in there would find it.
+settings, so a break-in there would find it. Never click **Connect to Project** on that
+page, because that puts this address in those settings.
 
 The script reads the Windows clipboard. On another system, set `DATABASE_MIGRATION_URL` to
 the address, without `-pooler`, and run `npm run db:migrate`.
