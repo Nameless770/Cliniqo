@@ -6,7 +6,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getDb, schema } from '@/db/client';
-import { describeError } from '@/lib/pg-errors';
+import { describeError, sqlStateOf } from '@/lib/pg-errors';
 
 import { appPool, closePools, seedBaseline } from '../helpers/db';
 
@@ -61,6 +61,7 @@ describe('a failed query', () => {
   ])('%s, keeps its SQL and its code and loses its values', async (_when, code, run) => {
     const error = await failureOf(run());
 
+    expect(sqlStateOf(error)).toBe(code);
     expect(describeError(error)).toBe(`DrizzleQueryError <- DatabaseError(${code})`);
     expect(String(error)).toContain('$1');
     expect(inspect(error, { depth: null, showHidden: true })).not.toContain(NAME);

@@ -170,6 +170,80 @@ describe('staff sign-in and role boundaries', () => {
   });
 });
 
+/* ------------------------------------------------------- what the database refuses */
+
+/*
+ * The database has the last word on both of these, so the page has to put its answer into
+ * words. Both used to end on the error page.
+ */
+describe('a write the database refuses', () => {
+  it('tells the front desk that the slot has gone', async () => {
+    const session = visitor();
+    await signIn(session, '/login', cast.receptionEmail);
+    const book = async () => {
+      const form = await session.get(`/patients/${cast.patientId}/book`);
+      const page = await session.submit(form, 'name="startsAt"', {
+        providerUserId: cast.doctorId,
+        appointmentTypeId: cast.appointmentTypeId,
+        startsAt: '2031-06-18T09:00',
+        durationMinutes: '30',
+      });
+      return text(page.html);
+    };
+
+    expect(await book()).toContain('Appointment booked.');
+    expect(await book()).toContain('That slot was taken while you were booking.');
+  });
+
+  it('tells a doctor that a controlled medicine cannot be prescribed here', async () => {
+    const REFUSAL = 'That medication is a controlled substance.';
+    const found = await appPool.query<{
+      email: string;
+      controlled: string;
+      ordinary: string;
+    }>(
+      `SELECT (SELECT email FROM user_account WHERE id = $1) AS email,
+              (SELECT id FROM medication WHERE is_controlled LIMIT 1) AS controlled,
+              (SELECT id FROM medication WHERE NOT is_controlled LIMIT 1) AS ordinary`,
+      [cast.doctorId],
+    );
+    const { email, controlled, ordinary } = found.rows[0]!;
+
+    const session = visitor();
+    await signIn(session, '/login', email);
+    const prescribe = async (medicationId: string, query = '', extra = {}) => {
+      const form = await session.get(`/patients/${cast.patientId}/prescribe${query}`);
+      const page = await session.submit(form, 'name="medicationId"', {
+        medicationId,
+        dose: '5 mg',
+        frequency: 'once daily',
+        quantity: '7',
+        quantityUnit: 'tablets',
+        ...extra,
+      });
+      return text(page.html);
+    };
+    const onFile = async () =>
+      (
+        await appPool.query<{ id: string; status: string }>(
+          `SELECT id, status FROM prescription WHERE patient_id = $1`,
+          [cast.patientId],
+        )
+      ).rows;
+
+    expect(await prescribe(controlled)).toContain(REFUSAL);
+    expect(await onFile()).toEqual([]);
+
+    /* A correction cancels the original first, so refusing one has to undo that as well. */
+    expect(await prescribe(ordinary)).toContain('Prescription issued.');
+    const issued = await onFile();
+    const correcting = `?correct=${issued[0]!.id}`;
+    const answer = await prescribe(controlled, correcting, { reason: 'Wrong medicine' });
+    expect(answer).toContain(REFUSAL);
+    expect(await onFile()).toEqual(issued);
+  });
+});
+
 /* ------------------------------------------------------------------------ portal */
 
 describe('a patient using the portal', () => {

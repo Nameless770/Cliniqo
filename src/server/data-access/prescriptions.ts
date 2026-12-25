@@ -9,6 +9,7 @@ import {
   prescriptionItem,
   userAccount,
 } from '@/db/schema';
+import { RAISE_EXCEPTION, sqlStateOf } from '@/lib/pg-errors';
 import type {
   CreatePrescriptionInput,
   PrescriptionItemInput,
@@ -93,13 +94,12 @@ export type PrescriptionWriteResult =
   | { ok: true; prescriptionId: string }
   | { ok: false; reason: 'not_found' | 'already_cancelled' | 'controlled_substance' };
 
-/** PostgreSQL raises this for the controlled-substance and frozen-item guards. */
-function isGuardViolation(error: unknown, fragment: string): boolean {
-  return (
-    error instanceof Error &&
-    typeof error.message === 'string' &&
-    error.message.includes(fragment)
-  );
+/**
+ * By code, because PostgreSQL's words are withheld (src/db/client.ts). The frozen-item guard
+ * raises the same code, but only for an UPDATE or DELETE, and lines here are only inserted.
+ */
+function isControlledSubstance(error: unknown): boolean {
+  return sqlStateOf(error) === RAISE_EXCEPTION;
 }
 
 async function loadLines(tx: Tx, prescriptionId: string): Promise<PrescriptionLine[]> {
@@ -282,7 +282,7 @@ export async function createPrescription(
       }),
     );
   } catch (error) {
-    if (isGuardViolation(error, 'controlled substances require DEA EPCS')) {
+    if (isControlledSubstance(error)) {
       return { ok: false, reason: 'controlled_substance' };
     }
     throw error;
@@ -355,7 +355,7 @@ export async function correctPrescription(
       },
     );
   } catch (error) {
-    if (isGuardViolation(error, 'controlled substances require DEA EPCS')) {
+    if (isControlledSubstance(error)) {
       return { ok: false, reason: 'controlled_substance' };
     }
     throw error;

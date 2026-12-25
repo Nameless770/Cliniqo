@@ -44,10 +44,14 @@ export const SLOT_CONTENTION_CODES: ReadonlySet<string> = new Set([
   SERIALIZATION_FAILURE,
 ]);
 
+/** One of our own triggers refused the write. */
+export const RAISE_EXCEPTION = 'P0001';
+
+/** Drizzle wraps the driver's error, so the code is usually one `cause` down. */
 export function sqlStateOf(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? String((error as { code: unknown }).code)
-    : undefined;
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('code' in error) return String(error.code);
+  return 'cause' in error ? sqlStateOf(error.cause) : undefined;
 }
 
 /** True when a failed write lost a race for an appointment slot. */
