@@ -164,6 +164,23 @@ probing.
 A failure to write an out-of-band audit row is logged and swallowed — it must never mask
 the original error or turn a denial into a 500 that invites a retry.
 
+### An id nobody has
+
+An address or a form can name a patient who does not exist, or hold text that is no id at
+all. The audited layer answers both with `notFound()` and one `denied` row, so callers have
+nothing to add:
+
+| What was asked for     | `subject_patient_id`          | Where it is recorded                                                                 |
+| ---------------------- | ----------------------------- | ------------------------------------------------------------------------------------ |
+| An id no patient has   | null: the foreign key says no | `metadata.unknownPatientId`, and `entity_id` unless another record was asked for too |
+| Text that is not an id | null                          | `metadata.malformedId`, without the text: it could be a name or a diagnosis          |
+
+Someone who lacks the permission gets the usual refusal instead, so the answer never tells
+them who is a patient here.
+
+A page that reads several things about one patient looks the patient up first and on its
+own. Otherwise every read leaves its own row for the same wrong address.
+
 ---
 
 ## Immutability

@@ -44,6 +44,9 @@ export const SLOT_CONTENTION_CODES: ReadonlySet<string> = new Set([
   SERIALIZATION_FAILURE,
 ]);
 
+/** The row names another row that does not exist. */
+export const FOREIGN_KEY_VIOLATION = '23503';
+
 /** One of our own triggers refused the write. */
 export const RAISE_EXCEPTION = 'P0001';
 

@@ -28,9 +28,10 @@ export default async function BookAppointmentPage({
   await guardPage('appointment.create');
   const { id } = await params;
 
-  const [view, options] = await Promise.all([getPatient(id), getBookingOptions()]);
-
+  const view = await getPatient(id);
   if (!view) notFound();
+
+  const options = await getBookingOptions();
 
   const p = view.patient;
 

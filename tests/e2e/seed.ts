@@ -20,6 +20,7 @@ export type Cast = {
   clinicId: string;
   adminEmail: string;
   receptionEmail: string;
+  doctorEmail: string;
   doctorId: string;
   patientId: string;
   patientEmail: string;
@@ -103,6 +104,7 @@ export async function seedCast(): Promise<Cast> {
       clinicId,
       adminEmail: admin.email,
       receptionEmail: reception.email,
+      doctorEmail: doctor.email,
       doctorId: doctor.id,
       patientId: patient.id,
       patientEmail: patient.email,

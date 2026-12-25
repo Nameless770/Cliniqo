@@ -2,9 +2,8 @@ import 'server-only';
 
 import { redirect } from 'next/navigation';
 
-import { getDb } from '@/db/client';
 import type { Permission } from '@/lib/permissions';
-import { writeAuditEvent, type AuditEntityType } from '@/server/audit/log';
+import { writeAuditAttempt, type AuditEntityType } from '@/server/audit/log';
 
 import {
   getSession,
@@ -87,31 +86,29 @@ async function auditDenial(
   try {
     const { ip, userAgent } = await requestMeta();
 
-    await getDb().transaction(async (tx) => {
-      await writeAuditEvent(tx, {
-        clinicId: session.clinicId,
-        actorUserId: session.userId,
-        actorRoleCodes: session.roles,
-        actorIp: safeInet(ip),
-        actorUserAgent: userAgent,
-        sessionId: session.sessionId,
-        // Fixed action, permission in metadata. Interpolating the permission into the
-        // action name would produce an unbounded set of distinct actions and an index
-        // nobody can GROUP BY.
-        action: 'authz.denied',
-        outcome: 'denied',
-        subjectPatientId: context?.subjectPatientId ?? null,
-        entityType: context?.entityType ?? null,
-        entityId: context?.entityId ?? null,
-        purpose: context?.purpose ?? null,
-        // Names of things, never values of things.
-        metadata: {
-          permission,
-          surface,
-          heldRoles: session.roles,
-          ...(reason && { reason }),
-        },
-      });
+    await writeAuditAttempt({
+      clinicId: session.clinicId,
+      actorUserId: session.userId,
+      actorRoleCodes: session.roles,
+      actorIp: safeInet(ip),
+      actorUserAgent: userAgent,
+      sessionId: session.sessionId,
+      // Fixed action, permission in metadata. Interpolating the permission into the
+      // action name would produce an unbounded set of distinct actions and an index
+      // nobody can GROUP BY.
+      action: 'authz.denied',
+      outcome: 'denied',
+      subjectPatientId: context?.subjectPatientId ?? null,
+      entityType: context?.entityType ?? null,
+      entityId: context?.entityId ?? null,
+      purpose: context?.purpose ?? null,
+      // Names of things, never values of things.
+      metadata: {
+        permission,
+        surface,
+        heldRoles: session.roles,
+        ...(reason && { reason }),
+      },
     });
   } catch (error) {
     console.error('[authz] failed to record denial:', describeError(error));

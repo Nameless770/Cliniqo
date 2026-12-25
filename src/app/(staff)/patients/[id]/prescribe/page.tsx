@@ -29,8 +29,10 @@ export default async function PrescribePage({
   const visitNoteId = typeof sp['note'] === 'string' ? sp['note'] : undefined;
   const correctId = typeof sp['correct'] === 'string' ? sp['correct'] : undefined;
 
-  const [view, formulary] = await Promise.all([getPatient(id), getFormulary()]);
+  const view = await getPatient(id);
   if (!view) notFound();
+
+  const formulary = await getFormulary();
 
   const p = view.patient;
 

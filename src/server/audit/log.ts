@@ -2,9 +2,10 @@ import 'server-only';
 
 import { headers } from 'next/headers';
 
-import type { Db } from '@/db/client';
+import { getDb, type Db } from '@/db/client';
 import type { AuditAction } from './actions';
 import { auditEvent } from '@/db/schema';
+import { FOREIGN_KEY_VIOLATION, sqlStateOf } from '@/lib/pg-errors';
 import { uuidv7 } from '@/lib/uuidv7';
 
 /**
@@ -158,4 +159,36 @@ export async function writeAuditEvent(tx: Tx, input: AuditInput): Promise<void> 
     requestId: input.requestId ?? (await currentRequestId()),
     metadata: input.metadata ?? null,
   });
+}
+
+/**
+ * Record an attempt that changed nothing: it was refused, or it failed.
+ *
+ * In a transaction of its own, so the row survives the operation it describes.
+ *
+ * Returns false when the patient it names does not exist. The foreign key decides that by
+ * refusing the row, and the attempt is then recorded without a subject. It counts as
+ * denied, because someone guessing at addresses belongs beside the other refusals.
+ */
+export async function writeAuditAttempt(input: AuditInput): Promise<boolean> {
+  const write = (row: AuditInput) =>
+    getDb().transaction((tx) => writeAuditEvent(tx, row));
+
+  try {
+    await write(input);
+    return true;
+  } catch (error) {
+    const unknownPatientId = input.subjectPatientId;
+    if (!unknownPatientId || sqlStateOf(error) !== FOREIGN_KEY_VIOLATION) throw error;
+
+    await write({
+      ...input,
+      outcome: 'denied',
+      subjectPatientId: null,
+      // The audit page shows this column and not the metadata.
+      ...(input.entityId ? {} : { entityType: 'patient', entityId: unknownPatientId }),
+      metadata: { ...input.metadata, unknownPatientId },
+    });
+    return false;
+  }
 }

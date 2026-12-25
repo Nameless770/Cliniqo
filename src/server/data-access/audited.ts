@@ -1,5 +1,8 @@
 import 'server-only';
 
+import { notFound } from 'next/navigation';
+import { z } from 'zod';
+
 import { getDb } from '@/db/client';
 import type { Permission } from '@/lib/permissions';
 import {
@@ -7,7 +10,12 @@ import {
   PHI_ACTIONS,
   type AuditAction,
 } from '@/server/audit/actions';
-import { writeAuditEvent, type AuditEntityType, type Tx } from '@/server/audit/log';
+import {
+  writeAuditAttempt,
+  writeAuditEvent,
+  type AuditEntityType,
+  type Tx,
+} from '@/server/audit/log';
 import { requirePermission, type AuthzContext } from '@/server/auth/authorize';
 import { requestMeta, safeInet, type ActiveSession } from '@/server/auth/session';
 
@@ -39,6 +47,10 @@ import { describeError } from '@/lib/pg-errors';
  *   error    — separate transaction, after the rollback. Same reasoning: the operation
  *              did not happen, the attempt did. Writing this inside the failed
  *              transaction would roll the evidence back with the failure.
+ *
+ * AN ID NOBODY HAS. An address can name a patient who does not exist, or hold text that is
+ * no id at all. Either way the answer is `notFound()` from here, with one `denied` row, so
+ * that no page and no action has to remember to check.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -120,32 +132,38 @@ export class ReadBudgetExceededError extends Error {
   }
 }
 
-/** Log an attempt that did not commit — an error, out of band from the rollback. */
+/**
+ * Log an attempt that did not commit, out of band from any rollback.
+ *
+ * Returns false only when it is certain that the patient it names does not exist.
+ */
 async function auditOutOfBand(
   session: ActiveSession,
   spec: AuditedSpec,
-  outcome: 'error',
+  outcome: 'denied' | 'error',
   extra?: Record<string, unknown>,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const actor = await actorContext(session);
-    await getDb().transaction(async (tx) => {
-      await writeAuditEvent(tx, {
-        ...actor,
-        action: spec.action,
-        outcome,
-        subjectPatientId: spec.subjectPatientId ?? null,
-        entityType: spec.entityType,
-        entityId: spec.entityId ?? null,
-        purpose: spec.purpose ?? null,
-        metadata: { ...spec.metadata, ...extra },
-      });
+    return await writeAuditAttempt({
+      ...actor,
+      action: spec.action,
+      outcome,
+      subjectPatientId: spec.subjectPatientId ?? null,
+      entityType: spec.entityType,
+      entityId: spec.entityId ?? null,
+      purpose: spec.purpose ?? null,
+      metadata: { ...spec.metadata, ...extra },
     });
   } catch (error) {
     // Never mask the original failure with a logging failure.
     console.error('[audit] failed to record failed operation:', describeError(error));
+    return true;
   }
 }
+
+/** Shaped like an id. Anything else is text out of an address, and could say anything. */
+const isId = (id: unknown): id is string => z.guid().safeParse(id).success;
 
 /* -------------------------------------------------------------------------- */
 /* Core                                                                        */
@@ -180,6 +198,20 @@ async function auditedOperation<T>(
 ): Promise<T> {
   assertSubjectPresent(spec, Boolean(subjectFrom));
 
+  /* Dropped before the first thing that could log it. The metadata goes too, because a
+     caller may have put the id in there. */
+  const malformedId = [spec.subjectPatientId, spec.entityId].some(
+    (id) => typeof id === 'string' && !isId(id),
+  );
+  if (malformedId) {
+    spec = {
+      ...spec,
+      subjectPatientId: isId(spec.subjectPatientId) ? spec.subjectPatientId : null,
+      entityId: isId(spec.entityId) ? spec.entityId : null,
+      metadata: { malformedId },
+    };
+  }
+
   const context: AuthzContext = {
     subjectPatientId: spec.subjectPatientId ?? null,
     entityType: spec.entityType,
@@ -190,6 +222,11 @@ async function auditedOperation<T>(
   // Throws AuthorizationError on refusal, and records the denial itself.
   const session = await requirePermission(spec.permission, context);
   const actor = await actorContext(session);
+
+  if (malformedId) {
+    await auditOutOfBand(session, spec, 'denied');
+    notFound();
+  }
 
   /*
    * F1: PHI read budget.
@@ -203,27 +240,12 @@ async function auditedOperation<T>(
     const budget = await checkReadBudget(session.userId);
 
     if (!budget.allowed) {
-      try {
-        await getDb().transaction(async (tx) => {
-          await writeAuditEvent(tx, {
-            ...actor,
-            action: spec.action,
-            outcome: 'denied',
-            subjectPatientId: spec.subjectPatientId ?? null,
-            entityType: spec.entityType,
-            entityId: spec.entityId ?? null,
-            metadata: {
-              reason: 'read_budget_exceeded',
-              used: budget.used,
-              limit: budget.limit,
-              windowMinutes: budget.windowMinutes,
-            },
-          });
-        });
-      } catch (error) {
-        console.error('[audit] failed to record budget refusal:', describeError(error));
-      }
-
+      await auditOutOfBand(session, spec, 'denied', {
+        reason: 'read_budget_exceeded',
+        used: budget.used,
+        limit: budget.limit,
+        windowMinutes: budget.windowMinutes,
+      });
       throw new ReadBudgetExceededError();
     }
   }
@@ -270,11 +292,13 @@ async function auditedOperation<T>(
       return result;
     });
   } catch (error) {
-    await auditOutOfBand(session, spec, 'error', {
+    const patientKnown = await auditOutOfBand(session, spec, 'error', {
       // The error's TYPE, never its message — a database error message can contain the
       // parameter values that caused it, and here those are patient data.
       errorKind: error instanceof Error ? error.name : 'unknown',
     });
+    // Whatever failed, the address was wrong.
+    if (!patientKnown) notFound();
     throw error;
   }
 }

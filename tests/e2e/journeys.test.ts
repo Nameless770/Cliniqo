@@ -1028,6 +1028,76 @@ describe('request correlation', () => {
   });
 });
 
+/* --------------------------------------------------------------- an id nobody has */
+
+/*
+ * Every address under a patient used to answer an unknown id with a server error, and the
+ * attempt never reached the audit log.
+ */
+describe('an address with no patient', () => {
+  const NOBODY = '00000000-0000-4000-8000-000000000000';
+  /** Anything can be typed where the id goes, so this must not be repeated anywhere. */
+  const TEXT = 'jane-doe-1990-01-01';
+
+  it('is not found on any patient page, and leaves one entry in the audit log', async () => {
+    const admin = visitor();
+    await signIn(admin, '/login', cast.adminEmail);
+    const doctor = visitor();
+    await signIn(doctor, '/login', cast.doctorEmail);
+
+    /* Read from disk, so a page added later is covered without anyone remembering to. */
+    const pages = readdirSync('src/app/(staff)/patients/[id]', {
+      recursive: true,
+      encoding: 'utf8',
+    })
+      .filter((file) => file.endsWith('page.tsx'))
+      .map((file) => file.replaceAll('\\', '/').replace(/\/?page\.tsx$/, ''));
+    expect(pages).toContain('prescribe');
+
+    for (const id of [NOBODY, TEXT]) {
+      for (const page of pages) {
+        const path = `/patients/${id}/${page}`.replace(/\/$/, '');
+        // Only a doctor prescribes. The administrator may open everything else.
+        const answer = await (page === 'prescribe' ? doctor : admin).head(path);
+        const { rows } = await appPool.query(
+          `SELECT outcome, subject_patient_id AS patient, entity_id AS id
+             FROM audit_event WHERE request_id = $1`,
+          [answer.headers.get('x-request-id')],
+        );
+
+        expect(answer.status, path).toBe(404);
+        expect(rows, path).toEqual([
+          { outcome: 'denied', patient: null, id: id === NOBODY ? NOBODY : null },
+        ]);
+      }
+    }
+
+    const repeated = await appPool.query(
+      `SELECT 1 FROM audit_event WHERE audit_event::text LIKE '%' || $1 || '%'`,
+      [TEXT],
+    );
+    expect(repeated.rowCount).toBe(0);
+    expect(app.output()).not.toContain(TEXT);
+  });
+
+  it('is not found when a form names it either', async () => {
+    const desk = visitor();
+    await signIn(desk, '/login', cast.receptionEmail);
+    const chart = await desk.get(`/patients/${cast.patientId}`);
+
+    const answer = await desk.submit(chart, 'Invite to patient portal', {
+      patientId: NOBODY,
+    });
+
+    expect(answer.status).toBe(404);
+    const { rows } = await appPool.query(
+      `SELECT outcome, subject_patient_id AS patient, entity_id AS id
+         FROM audit_event WHERE action = 'patient.portal_invite'`,
+    );
+    expect(rows).toEqual([{ outcome: 'denied', patient: null, id: NOBODY }]);
+  });
+});
+
 /* ------------------------------------------------------------------ patient merge */
 
 /*
@@ -1787,7 +1857,12 @@ describe('a model answering in the portal', () => {
 
     const sent = JSON.stringify(stub.lastRequest).toLowerCase();
     expect(sent).toContain('my ear has been sore since tuesday');
-    for (const identifier of [cast.patientId, cast.patientEmail, 'mrn', 'date_of_birth']) {
+    for (const identifier of [
+      cast.patientId,
+      cast.patientEmail,
+      'mrn',
+      'date_of_birth',
+    ]) {
       expect(sent).not.toContain(identifier.toLowerCase());
     }
   });

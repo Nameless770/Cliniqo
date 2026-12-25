@@ -99,14 +99,18 @@ export default async function PatientProfilePage({
   const mayEditClinical = can(session.permissions, 'patient.update.clinical');
   const mayWriteNotes = can(session.permissions, 'note.create');
 
+  /* First and alone, so that an address with no patient leaves one entry in the audit log,
+     and not one for every read below. */
+  const view = await getPatient(id);
+  if (!view) notFound();
+
   /*
    * The note query is CONDITIONAL on the permission — not fetched-then-hidden.
    * For a receptionist no SELECT against visit_note is ever issued, so note text cannot
    * reach this page's memory, its HTML, or a screenshot of it.
    */
-  const [view, appointments, notes, prescriptions, allAllergies, allFlags, provenance] =
+  const [appointments, notes, prescriptions, allAllergies, allFlags, provenance] =
     await Promise.all([
-      getPatient(id),
       getPatientAppointments(id, 10),
       mayReadNotes ? getPatientNotes(id) : Promise.resolve([]),
       // Conditional on the grant — a receptionist's request issues no prescription query.
@@ -119,8 +123,6 @@ export default async function PatientProfilePage({
          A clinician who cannot see this banner documents into an abandoned record. */
       getMergeProvenance(id),
     ]);
-
-  if (!view) notFound();
 
   const p = view.patient;
   const mayEdit = can(session.permissions, 'patient.update');

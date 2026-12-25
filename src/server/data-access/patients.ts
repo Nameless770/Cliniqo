@@ -231,6 +231,27 @@ export async function getPatient(patientId: string): Promise<PatientView | null>
   ) as Promise<PatientView | null>;
 }
 
+/** Is there such a patient? For a form that needs the id and shows nothing about them. */
+export async function patientExists(patientId: string): Promise<boolean> {
+  return auditedRead(
+    {
+      permission: 'patient.read.identifying',
+      action: 'patient.read',
+      entityType: 'patient',
+      entityId: patientId,
+      subjectPatientId: patientId,
+      metadata: { fields: ['id'] },
+    },
+    async (tx, session) => {
+      const found = await tx
+        .select({ id: patient.id })
+        .from(patient)
+        .where(and(eq(patient.id, patientId), eq(patient.clinicId, session.clinicId)));
+      return found.length > 0;
+    },
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /* Read: search / list                                                        */
 /* -------------------------------------------------------------------------- */

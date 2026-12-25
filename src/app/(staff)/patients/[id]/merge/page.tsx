@@ -41,13 +41,13 @@ export default async function MergePage({ params }: { params: Promise<{ id: stri
   await guardPage('patient.merge');
   const { id } = await params;
 
-  const [chart, candidates, provenance] = await Promise.all([
-    getPatient(id),
+  const chart = await getPatient(id);
+  if (!chart) notFound();
+
+  const [candidates, provenance] = await Promise.all([
     listMergeCandidates(id),
     getMergeProvenance(id),
   ]);
-
-  if (!chart) notFound();
 
   /* Merging INTO a chart that has itself been folded away would build a chain, which the
      database refuses and the reversal logic is built to exclude. Send them to the record

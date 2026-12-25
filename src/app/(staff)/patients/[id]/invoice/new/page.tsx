@@ -1,6 +1,8 @@
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 
 import { guardPage } from '@/server/auth/authorize';
+import { patientExists } from '@/server/data-access/patients';
 
 import { NewInvoiceForm } from './NewInvoiceForm';
 
@@ -13,7 +15,7 @@ import { NewInvoiceForm } from './NewInvoiceForm';
  *
  * The page deliberately shows no patient detail — no name, no chart, nothing clinical. It
  * needs the id and nothing else, and not fetching the record means this screen cannot
- * become a way to read one.
+ * become a way to read one. It only asks whether the patient exists.
  */
 export const metadata = { title: 'New invoice · Cliniqo' };
 export const dynamic = 'force-dynamic';
@@ -25,6 +27,7 @@ export default async function NewInvoicePage({
 }) {
   await guardPage('billing.create');
   const { id } = await params;
+  if (!(await patientExists(id))) notFound();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
