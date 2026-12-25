@@ -262,7 +262,9 @@ describe('billing', () => {
     }
 
     const creation = await appPool.query<{ subject_patient_id: string }>(
-      `SELECT subject_patient_id FROM audit_event WHERE action = 'invoice.create'`,
+      `SELECT subject_patient_id FROM audit_event
+        WHERE action = 'invoice.create' AND clinic_id = $1`,
+      [base.clinicId],
     );
     expect(creation.rowCount).toBeGreaterThan(0);
     expect(creation.rows[0]!.subject_patient_id).toBe(base.patientId);

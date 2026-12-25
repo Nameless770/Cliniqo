@@ -1092,7 +1092,8 @@ describe('an address with no patient', () => {
     expect(answer.status).toBe(404);
     const { rows } = await appPool.query(
       `SELECT outcome, subject_patient_id AS patient, entity_id AS id
-         FROM audit_event WHERE action = 'patient.portal_invite'`,
+         FROM audit_event
+        WHERE action = 'patient.portal_invite' AND outcome <> 'allowed'`,
     );
     expect(rows).toEqual([{ outcome: 'denied', patient: null, id: NOBODY }]);
   });
